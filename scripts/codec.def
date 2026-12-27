@@ -1,0 +1,9 @@
+LIBRARY openh264.dll
+EXPORTS
+ WelsCreateSVCEncoder
+ WelsDestroySVCEncoder
+ WelsCreateDecoder
+ WelsDestroyDecoder
+ WelsGetCodecVersion
+ WelsGetCodecVersionEx
+ WelsGetDecoderCapability

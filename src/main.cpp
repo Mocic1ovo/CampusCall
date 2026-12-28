@@ -1,5 +1,8 @@
 #include "runner.h"
 #include "window.h"
+#ifdef CAMPUS_STUDY
+#include "study.h"
+#endif
 void labTrace(QString);
 #include <QNetworkInterface>
 
@@ -22,6 +25,11 @@ int main(int argc, char **argv) {
         return 1;
     Config c;
     c.lab = lab == "A" || lab == "B";
+#ifdef CAMPUS_STUDY
+    if (!c.lab && QMessageBox::question(nullptr, "跨网信令抓包",
+        "请先取得通话双方同意。进入跨网房间后，将在项目 captures 目录记录 SIP 和 SDP，含地址及临时 ICE 凭据。不会保存音视频内容。\n\n确认开始本次记录？",
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return 0;
+#endif
     QString home = QCoreApplication::applicationDirPath();
     QString base = home + (c.lab && !demo ? "/../tests/results/" : "/data/");
     QDir().mkpath(base);
@@ -49,6 +57,10 @@ int main(int argc, char **argv) {
     for (;;) {
         Engine e(c);
         Window w(e, prefs, c);
+#ifdef CAMPUS_STUDY
+        w.setWindowTitle("CampusCall    跨网信令抓包    仅保存 SIP / SDP");
+        StudyCapture capture;
+#endif
         if ((c.lab && !demo) || args.contains("--preview") || args.contains("--check-restart"))
             w.setAttribute(Qt::WA_DontShowOnScreen);
         if (demo)
@@ -68,6 +80,9 @@ int main(int argc, char **argv) {
                 QTimer::singleShot(52000, &e, [&] { a.exit(5); });
             }
             e.connectRoom();
+#ifdef CAMPUS_STUDY
+            capture.attach(e, w);
+#endif
         } else if (!e.start() && c.lab) {
             if (demo)
                 QMessageBox::warning(&w, "演示启动失败", e.lastError);

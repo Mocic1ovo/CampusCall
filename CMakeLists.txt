@@ -23,6 +23,11 @@ set_source_files_properties(src/main.cpp src/engine.cpp PROPERTIES OBJECT_DEPEND
 target_compile_options(CampusCall PRIVATE /utf-8 /permissive-)
 target_link_libraries(CampusCall PRIVATE pjsua-lib Qt5::Widgets Qt5::Network winhttp crypt32)
 set_target_properties(CampusCall PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/dist")
+add_executable(CampusCallStudy WIN32 EXCLUDE_FROM_ALL src/main.cpp src/engine.cpp src/engine.h src/trace.cpp src/room.cpp src/room.h src/study.h)
+target_compile_definitions(CampusCallStudy PRIVATE CAMPUS_STUDY)
+target_compile_options(CampusCallStudy PRIVATE /utf-8 /permissive-)
+target_link_libraries(CampusCallStudy PRIVATE pjsua-lib Qt5::Widgets Qt5::Network winhttp crypt32)
+set_target_properties(CampusCallStudy PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/dist")
 set(BZ "${D}/bzip2-1.0.8")
 add_executable(GetCodec src/getcodec.cpp "${BZ}/blocksort.c" "${BZ}/huffman.c"
   "${BZ}/crctable.c" "${BZ}/randtable.c" "${BZ}/compress.c" "${BZ}/decompress.c" "${BZ}/bzlib.c")

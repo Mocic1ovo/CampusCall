@@ -20,5 +20,9 @@ call "%VCVARS%" 10.0.19041.0 || exit /b 1
 set PATH=V:\.work\tools\cmake\data\bin;V:\.work\tools\bin;%QT_ROOT%\bin;%PATH%
 if not exist .work\deps\openh264.lib lib.exe /NOLOGO /def:scripts\codec.def /machine:X64 /out:.work\deps\openh264.lib || exit /b 1
 cmake -S . -B .work/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT_ROOT%" || exit /b 1
-cmake --build .work/build --target CampusCall GetCodec --parallel 6 || exit /b 1
+if /i "%CAMPUS_STUDY_BUILD%"=="1" (
+  cmake --build .work/build --target CampusCallStudy --parallel 6 || exit /b 1
+) else (
+  cmake --build .work/build --target CampusCall GetCodec --parallel 6 || exit /b 1
+)
 exit /b 0

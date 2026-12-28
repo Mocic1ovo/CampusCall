@@ -27,3 +27,4 @@ host.bin
 /windows-x64/events.txt
 openh264.dll
 *.bz2
+/captures/

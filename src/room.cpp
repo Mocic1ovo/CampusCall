@@ -153,6 +153,10 @@ RoomLink::RoomLink(RoomConfig c) : channel(new RoomSocket(c)) {
                 continue;
             if (!channel->writeMessage(d.data(), true))
                 fail("信令发送失败，请重进房间");
+#ifdef CAMPUS_STUDY
+            else
+                emit forwarded(d.data(), sipPort, udp.localPort());
+#endif
         }
     });
     connect(&ping, &QTimer::timeout, this, [this] {
@@ -185,8 +189,15 @@ void RoomLink::packet(QByteArray msg, bool binary) {
         return;
     last.start();
     if (binary) {
-        if (paired && sipPort && msg.size() <= 16384)
-            udp.writeDatagram(msg, QHostAddress::LocalHost, sipPort);
+        if (paired && sipPort && msg.size() <= 16384) {
+            const auto n = udp.writeDatagram(msg, QHostAddress::LocalHost, sipPort);
+#ifdef CAMPUS_STUDY
+            if (n == msg.size())
+                emit forwarded(msg, udp.localPort(), sipPort);
+#else
+            Q_UNUSED(n);
+#endif
+        }
         return;
     }
     auto obj = QJsonDocument::fromJson(msg).object();

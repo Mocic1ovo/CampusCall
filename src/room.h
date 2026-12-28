@@ -47,4 +47,7 @@ class RoomLink : public QObject {
   signals:
     void setup(QString user, QString password, bool turnError);
     void status(QString, bool);
+#ifdef CAMPUS_STUDY
+    void forwarded(QByteArray, quint16, quint16);
+#endif
 };

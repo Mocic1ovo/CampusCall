@@ -22,4 +22,8 @@ for mode in sys.argv[1:] or ['voice','video','reject','ice']:
             if side=='A':
                 require('视频发送已暂停' in t and '视频发送已恢复' in t and data[-1][2]>data[3][2]+5,'video resume')
             if mode=='ice':require(t.count('host → host')>=2,'ICE pair missing')
+            if mode=='cloud':
+                require('双方已就绪' in t and 'WSS / 本机桥接' in t,'missing Cloudflare signaling')
+                require('音频 ICE  ' in t and '视频 ICE  ' in t,'ICE selection')
+                require('本地 SDP 候选' in t and '对端 SDP 候选' in t,'SDP exchange')
     print(mode,'PASS')

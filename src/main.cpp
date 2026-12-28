@@ -16,8 +16,9 @@ int main(int argc, char **argv) {
     };
     QString lab = value("--lab"), mode = value("--mode");
     const bool demo = mode == "demo" && !lab.isEmpty();
-    if (!lab.isEmpty() && (!QStringList{"A", "B"}.contains(lab) ||
-                           !QStringList{"video", "voice", "ice", "reject", "demo"}.contains(mode)))
+    if (!lab.isEmpty() &&
+        (!QStringList{"A", "B"}.contains(lab) ||
+         !QStringList{"video", "voice", "ice", "reject", "demo", "cloud"}.contains(mode)))
         return 1;
     Config c;
     c.lab = lab == "A" || lab == "B";
@@ -28,13 +29,20 @@ int main(int argc, char **argv) {
     QSettings prefs(base + (c.lab ? "lab.ini" : "profile.ini"), QSettings::IniFormat);
     prefs.setIniCodec("UTF-8");
     if (c.lab) {
-        if (!demo)
+        if (!demo && mode != "cloud")
             labTrace(out + ".udp");
         c.ip = "127.0.0.1";
         c.user = lab == "A" ? "1001" : "1002";
         c.port = lab == "A" ? 15060 : 15062;
         c.rtp = lab == "A" ? 24000 : 25000;
         c.ice = mode == "ice";
+        if (mode == "cloud") {
+            c.room = {RoomConfig::endpoint(), qEnvironmentVariable("CAMPUS_TEST_ROOM"), lab == "A"};
+            if (c.room.host.isEmpty() ||
+                !QRegularExpression("^[0-9a-f]{32}$").match(c.room.code).hasMatch())
+                return 4;
+            c.ip = adapters().first();
+        }
     } else {
         c = loadConfig(prefs);
     }
@@ -49,15 +57,23 @@ int main(int argc, char **argv) {
         if (c.lab && !demo) {
             e.logFile.setFileName(out + ".log");
             e.logFile.open(QFile::WriteOnly);
-            e.wire.setFileName(out + ".sip");
-            e.wire.open(QFile::WriteOnly);
+            if (mode != "cloud") {
+                e.wire.setFileName(out + ".sip");
+                e.wire.open(QFile::WriteOnly);
+            }
         }
-        if (!e.start() && c.lab) {
+        if (c.room.active()) {
+            if (c.lab) {
+                QObject::connect(&e, &Engine::roomReady, &e, [&] { testPlan(e, &w, mode, out); });
+                QTimer::singleShot(52000, &e, [&] { a.exit(5); });
+            }
+            e.connectRoom();
+        } else if (!e.start() && c.lab) {
             if (demo)
                 QMessageBox::warning(&w, "演示启动失败", e.lastError);
             return 2;
         }
-        if (c.lab && !demo)
+        if (c.lab && !demo && mode != "cloud")
             testPlan(e, &w, mode, out);
         if (args.contains("--check-restart")) {
             if (!e.ready)

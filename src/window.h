@@ -14,6 +14,81 @@ class Window : public QWidget {
     QString address;
     QTimer refresh;
     QStringList book, recent;
+    QPushButton *rooms;
+    void changeRoom() {
+        if (e.call >= 0 || e.cfg.lab)
+            return;
+        if (e.cfg.room.active()) {
+            next.room = {};
+            QCoreApplication::exit(42);
+            return;
+        }
+        QString host = RoomConfig::endpoint();
+        if (host.isEmpty()) {
+            QMessageBox::information(this, "跨网通话",
+                                     "请将 signal.txt 与 CampusCall.exe 放到同一个文件夹。");
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle("跨网通话");
+        dialog.setMinimumWidth(454);
+        auto layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(24, 22, 24, 24);
+        layout->setSpacing(12);
+        layout->addWidget(label("两人通话房间", 20, "#112142", true));
+        layout->addWidget(
+            label("双方可在不同网络。信令经过 "
+                  "Cloudflare，音视频优先直连。\n仅与可信同学分享邀请码，媒体未启用端到端加密。",
+                  13, "#516885"));
+        auto ip = new QComboBox;
+        ip->addItems(adapters());
+        ip->removeItem(ip->findText("127.0.0.1"));
+        if (ip->findText(next.ip) >= 0)
+            ip->setCurrentText(next.ip);
+        layout->addWidget(label("本机联网地址", 13, "#536480", true));
+        layout->addWidget(ip);
+        bool canHost = !RoomConfig::ownerKey(host).isEmpty();
+        auto create = canHost ? button("创建房间  ·  分机 1001", "blue") : nullptr;
+        if (create)
+            layout->addWidget(create);
+        auto code = new QLineEdit;
+        code->setPlaceholderText("粘贴房主发来的邀请码");
+        code->setMinimumHeight(34);
+        code->setMaxLength(100);
+        layout->addWidget(code);
+        auto join = button("加入房间  ·  分机 1002", "green");
+        layout->addWidget(join);
+        join->setDefault(true);
+        code->setFocus();
+        auto status = label("服务地址  " + host, 12, "#627590");
+        layout->addWidget(status);
+        auto enter = [&](bool owner) {
+            if (ip->currentText().isEmpty()) {
+                status->setText("请检查网络连接");
+                return;
+            }
+            QString token =
+                owner ? QUuid::createUuid().toString(QUuid::Id128) : code->text().trimmed().toLower();
+            if (token.startsWith("cc-"))
+                token.remove(0, 3);
+            if (!QRegularExpression("^[0-9a-f]{32}$").match(token).hasMatch()) {
+                status->setText("请复制包含 CC- 前缀的完整邀请码");
+                return;
+            }
+            if (e.call >= 0) {
+                dialog.reject();
+                return;
+            }
+            next.ip = ip->currentText();
+            next.room = {host, token, owner};
+            dialog.accept();
+        };
+        if (create)
+            connect(create, &QPushButton::clicked, &dialog, [&] { enter(true); });
+        connect(join, &QPushButton::clicked, &dialog, [&] { enter(false); });
+        if (dialog.exec() == QDialog::Accepted)
+            QCoreApplication::exit(42);
+    }
     void showList(QListWidget *list, const QStringList &rows, QLabel *empty) {
         list->clear();
         empty->setVisible(rows.isEmpty());
@@ -60,10 +135,11 @@ class Window : public QWidget {
         info(status);
         bool idle = e.call < 0, inc = e.inbound && !e.online && !idle;
         title->setText(idle ? "发起通话" : inc ? "收到来电" : e.online ? "正在通话" : "呼叫中");
-        target->setEnabled(idle);
+        target->setEnabled(idle && !e.cfg.room.active());
         if (!idle)
             target->setText(e.peer);
-        settings->setEnabled(idle && !e.cfg.lab);
+        settings->setEnabled(idle && !e.cfg.lab && !e.cfg.room.active());
+        rooms->setEnabled(idle && !e.cfg.lab);
         keypad->setEnabled(idle);
         if (!idle)
             keys->hide();
@@ -71,8 +147,9 @@ class Window : public QWidget {
         video->setVisible(idle || (inc && e.video));
         voice->setText(inc ? " 语音接听" : " 语音呼叫");
         video->setText(inc ? " 视频接听" : " 视频呼叫");
-        voice->setEnabled(e.ready);
-        video->setEnabled(e.ready && e.camera >= 0);
+        bool callable = e.ready && (!e.cfg.room.active() || e.paired);
+        voice->setEnabled(callable);
+        video->setEnabled(callable && e.camera >= 0);
         video->setToolTip(e.camera < 0 ? "未检测到摄像头，连接后请重新启动" : "使用摄像头和麦克风");
         hang->setVisible(!idle);
         hang->setText(inc ? "拒接" : e.online ? "挂断" : "取消呼叫");
@@ -87,6 +164,11 @@ class Window : public QWidget {
         if (idle)
             meter->setText("UDP  " + QString::number(e.cfg.port) + "      RTP  " +
                            QString::number(e.cfg.rtp) + " 起");
+        if (idle && e.cfg.room.active()) {
+            meter->setText(e.cfg.turn.isEmpty() ? "Cloudflare  ·  ICE / STUN  ·  仅尝试直连"
+                                                : "Cloudflare  ·  ICE / STUN  ·  已获取 TURN 凭据");
+            target->setText(e.cfg.room.peer());
+        }
         stage->update();
     }
     void poll() {
@@ -104,8 +186,21 @@ class Window : public QWidget {
             text +=
                 QString("      %1   ↑ %2   ↓ %3   丢包 %4").arg(v.codec).arg(v.tx).arg(v.rx).arg(v.loss);
         meter->setText(text);
-        if (!a.route.isEmpty())
-            devices->setText(e.registration + "  ·  ICE  " + a.route);
+        if (e.cfg.room.active() && e.duration.elapsed() > 9000 &&
+            (a.rx == 0 || (e.video && v.rx == 0))) {
+            info(a.rx == 0 ? "未收到音频，检查 UDP 或更换网络" : "未收到视频，请检查网络和摄像头");
+        } else if (e.cfg.room.active() && a.rx > 0 && (!e.video || v.rx > 0))
+            info("通话中");
+        if (!a.route.isEmpty()) {
+            auto route = [](QString value) {
+                return value.isEmpty()           ? QString("检查中")
+                       : value.contains("relay") ? QString("TURN 中继")
+                                                 : QString("直连");
+            };
+            devices->setText("音频 · " + route(a.route) +
+                             (e.video ? "    视频 · " + route(v.route) : QString()));
+            devices->setToolTip("音频 ICE  " + a.route + "\n视频 ICE  " + v.route);
+        }
         meter->setToolTip(text);
     }
 
@@ -169,9 +264,12 @@ class Window : public QWidget {
         brand->addStretch();
         left->addLayout(brand);
         left->addSpacing(13);
-        left->addWidget(label("我的 SIP 地址", 13, "#657995"));
+        const bool inRoom = e.cfg.room.active();
+        left->addWidget(label(inRoom ? "跨网房间" : "我的 SIP 地址", 13, "#657995"));
         address = e.cfg.user + "@" +
                   (e.cfg.server.isEmpty() ? e.cfg.ip + ":" + QString::number(e.cfg.port) : e.cfg.server);
+        if (inRoom)
+            address = e.cfg.room.owner ? "房主  ·  分机 1001" : "成员  ·  分机 1002";
         auto addr = label(address, 14, "#18365b", true);
         addr->setTextInteractionFlags(Qt::TextSelectableByMouse);
         addr->setToolTip(address);
@@ -181,7 +279,16 @@ class Window : public QWidget {
         left->addWidget(addr);
         auto copy = button(" 复制地址", "plain", "copy");
         left->addWidget(copy);
+        if (inRoom) {
+            copy->setText(" 复制邀请码");
+            copy->setVisible(e.cfg.room.owner);
+        }
         connect(copy, &QPushButton::clicked, this, [this] {
+            if (e.cfg.room.active()) {
+                QApplication::clipboard()->setText("CC-" + e.cfg.room.code);
+                info("已复制邀请码，仅发给本次通话的同学");
+                return;
+            }
             QApplication::clipboard()->setText("sip:" + address);
             info("已复制本机 SIP 地址");
         });
@@ -237,7 +344,18 @@ class Window : public QWidget {
         showList(people, book, emptyBook);
         showList(history, recent, emptyLog);
         settings = button(" 账户与网络", "plain", "setting");
+        rooms = button(inRoom ? "退出房间" : "跨网通话", inRoom ? "plain" : "blue");
+        left->addWidget(rooms);
+        rooms->setVisible(!e.cfg.lab);
+        connect(rooms, &QPushButton::clicked, this, [this] { changeRoom(); });
         left->addWidget(settings);
+        if (inRoom) {
+            add->setEnabled(false);
+            clear->setEnabled(false);
+            people->setEnabled(false);
+            history->setEnabled(false);
+            settings->hide();
+        }
         connect(settings, &QPushButton::clicked, this, [this] {
             if (e.call < 0 && configure(this, next, s) && e.call < 0)
                 QCoreApplication::exit(42);
@@ -264,6 +382,7 @@ class Window : public QWidget {
         target->setPlaceholderText("输入分机@IP:端口，例如 1002@192.168.1.8:5060");
         entry->addWidget(target);
         keypad = button("拨号盘");
+        keypad->setVisible(!inRoom);
         keypad->setMinimumHeight(46);
         entry->addWidget(keypad);
         panel->addLayout(entry);
@@ -336,7 +455,7 @@ class Window : public QWidget {
         events->setFixedHeight(110);
         events->setReadOnly(true);
         events->setMaximumBlockCount(300);
-        events->setVisible(e.cfg.lab);
+        events->setVisible(e.cfg.lab || inRoom);
         panel->addWidget(events);
         connect(toggle, &QPushButton::clicked, this,
                 [this] { events->setVisible(!events->isVisible()); });
@@ -370,7 +489,7 @@ class Window : public QWidget {
                 recent.prepend(row);
                 while (recent.size() > 30)
                     recent.removeLast();
-                if (!e.cfg.lab)
+                if (!e.cfg.lab && !e.cfg.room.active())
                     s.setValue("recent", recent);
                 showList(history, recent, emptyLog);
             });

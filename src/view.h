@@ -267,7 +267,11 @@ class Stage : public QWidget {
                     p.drawLine(x - 18 + i * 6, y - 32 - bars[i], x - 18 + i * 6, y - 32 + bars[i]);
             } else
                 text({x - 34, y - 56, 68, 48}, e.peer.section('@', 0, 0).left(4), 20, "#ffffff");
-            text({16, y + 26, w - 32, 32}, e.call < 0 ? (e.ready ? "准备通话" : "连接未就绪") : e.peer,
+            text({16, y + 26, w - 32, 32},
+                 e.call < 0 ? (e.cfg.room.active() ? (e.paired ? "双方在线" : "跨网房间")
+                               : e.ready           ? "准备通话"
+                                                   : "连接未就绪")
+                            : e.peer,
                  21, "#ffffff");
             text({12, y + 62, w - 24, 24},
                  e.call < 0 && e.ready && status == "准备就绪" ? "选择联系人，或输入对方的 SIP 地址"
@@ -281,9 +285,10 @@ class Stage : public QWidget {
             text({left, 15, width, 29}, s, 12, "#e3efff");
         };
         pill(15, 115,
-             e.cfg.lab ? "本机测试源"
-                       : (e.call < 0 ? (e.cfg.ice ? "ICE 已启用" : "SIP / UDP")
-                                     : (e.video ? "视频通话" : "语音通话")));
+             e.cfg.room.active() ? "WSS / ICE"
+             : e.cfg.lab         ? "本机测试源"
+                                 : (e.call < 0 ? (e.cfg.ice ? "ICE 已启用" : "SIP / UDP")
+                                               : (e.video ? "视频通话" : "语音通话")));
         if (e.online)
             pill(w - 96, 80, clockText(int(e.duration.elapsed() / 1000)));
     }

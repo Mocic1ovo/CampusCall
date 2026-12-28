@@ -4,8 +4,10 @@
 #include <QtCore>
 #include <QImage>
 #include <atomic>
+#include "room.h"
 
 struct Config {
+    RoomConfig room;
     QString user = "1001", server, password, stun, turn, turnUser, turnPassword, ip;
     int port = 5060, rtp = 4000;
     bool ice = false, lab = false, h264 = true;
@@ -35,6 +37,9 @@ class Engine : public QObject {
          sending = false;
     bool pausedByUser = false;
     QString peer, device, registration, lastError;
+    bool paired = false;
+    RoomLink *link = nullptr;
+    QString roomStatus;
     Stream audio, picture;
     Sink local, remote;
     QElapsedTimer duration;
@@ -45,6 +50,7 @@ class Engine : public QObject {
     explicit Engine(Config c);
     ~Engine();
     bool start();
+    void connectRoom();
     void stop();
     void dial(QString uri, bool withVideo);
     void answer(bool withVideo);
@@ -58,6 +64,7 @@ class Engine : public QObject {
     static bool validUser(QString s);
     static bool validHost(QString s);
   signals:
+    void roomReady();
     void eventLine(QString);
     void changed(QString);
     void ringing();

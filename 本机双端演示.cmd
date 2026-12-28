@@ -1,4 +1,9 @@
 @echo off
-cd /d "%~dp0dist"
-start "CampusCall B" "CampusCall.exe" --lab B --mode demo
-start "CampusCall A" "CampusCall.exe" --lab A --mode demo
+setlocal
+cd /d "%~dp0"
+if exist "dist\Start.cmd" (
+    call "dist\Start.cmd" demo
+) else (
+    call "windows-x64\Start.cmd" demo
+)
+exit /b %errorlevel%

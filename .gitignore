@@ -17,3 +17,13 @@ tests/results/
 *.udp
 *.ini
 __pycache__/
+.wrangler/
+node_modules/
+.dev.vars*
+.env*
+host.bin
+
+/windows-x64/data/
+/windows-x64/events.txt
+openh264.dll
+*.bz2

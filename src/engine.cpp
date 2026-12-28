@@ -93,6 +93,8 @@ bool Engine::validHost(QString s) {
     return n > 0 && n <= 65535;
 }
 QString Engine::uri(QString input) const {
+    if (cfg.room.active())
+        return "sip:" + cfg.room.peer() + "@127.0.0.1:" + QString::number(cfg.room.bridge());
     QString s = input.trimmed();
     if (s.startsWith("sip:", Qt::CaseInsensitive))
         s.remove(0, 4);
@@ -133,6 +135,22 @@ void Engine::logger(int level, const char *data, int len) {
             if (!app)
                 return;
             app->note((tx ? "TX  " : "RX  ") + line.left(160));
+            if (app->cfg.room.active() && packet.contains("a=candidate:")) {
+                // Retain only candidate types, never SDP passwords, addresses or the room invitation.
+                int local = 0, mapped = 0, relay = 0;
+                for (const auto &row : packet.split('\n')) {
+                    if (!row.startsWith("a=candidate:"))
+                        continue;
+                    local += row.contains(" typ host");
+                    mapped += row.contains(" typ srflx");
+                    relay += row.contains(" typ relay");
+                }
+                app->note(QString("%1 SDP 候选  host=%2  srflx=%3  relay=%4")
+                              .arg(tx ? "本地" : "对端")
+                              .arg(local)
+                              .arg(mapped)
+                              .arg(relay));
+            }
             if (app->cfg.lab && app->wire.isOpen()) {
                 app->wire.write(QByteArray::number(stamp) + (tx ? " TX " : " RX ") + packet.toBase64() +
                                 "\n");
@@ -141,10 +159,54 @@ void Engine::logger(int level, const char *data, int len) {
         },
         Qt::QueuedConnection);
 }
+void Engine::connectRoom() {
+    const auto room = cfg.room;
+    cfg.server.clear();
+    cfg.password.clear();
+    cfg.user = room.owner ? "1001" : "1002";
+    cfg.ice = true;
+    cfg.stun = "stun.cloudflare.com:3478";
+    cfg.turn.clear();
+    cfg.turnUser.clear();
+    cfg.turnPassword.clear();
+    cfg.port = room.owner ? 31571 : 31572;
+    link = new RoomLink(room);
+    auto update = [this](QString msg, bool connected) {
+        paired = connected;
+        roomStatus = msg;
+        registration = paired ? "双方在线" : "跨网房间";
+        if (!paired && call >= 0)
+            end();
+        note(msg);
+        emit changed(msg);
+        if (paired)
+            emit roomReady();
+    };
+    connect(link, &RoomLink::status, this, update);
+    connect(link, &RoomLink::setup, this, [this](QString user, QString pw, bool error) {
+        if (!user.isEmpty() && !pw.isEmpty()) {
+            cfg.turn = "turn.cloudflare.com:3478";
+            cfg.turnUser = user;
+            cfg.turnPassword = pw;
+            note("已取得两小时 TURN 临时凭据，ICE 将优先尝试直连");
+        } else
+            note(error ? "TURN 凭据获取失败，仅尝试直连" : "仅使用 STUN 直连，未配置 TURN 中继");
+        if (start())
+            link->initialized(quint16(cfg.port));
+        else {
+            roomStatus = lastError;
+            emit changed(lastError);
+        }
+    });
+    update("正在连接 Cloudflare", false);
+    link->open(room);
+}
 bool Engine::start() {
     if (!check(pjsua_create(), "初始化"))
         return false;
     started = true;
+    if (cfg.room.active())
+        pjsip_cfg()->endpt.disable_tcp_switch = PJ_TRUE;
     pjsua_config ua;
     pjsua_config_default(&ua);
     ua.thread_cnt = 0;
@@ -159,6 +221,8 @@ bool Engine::start() {
         ua.stun_srv_cnt = 1;
         ua.stun_srv[0] = pj(stun);
         ua.stun_ignore_failure = PJ_TRUE;
+        if (cfg.room.active())
+            ua.stun_map_use_stun2 = PJ_TRUE;
     }
     pjsua_logging_config log;
     pjsua_logging_config_default(&log);
@@ -189,8 +253,13 @@ bool Engine::start() {
     tc.port = cfg.port;
     if (!bindIp.isEmpty())
         tc.bound_addr = pj(bindIp);
-    if (cfg.lab)
+    if (cfg.lab && !cfg.room.active())
         tc.public_addr = pj(bindIp);
+    QByteArray loopback("127.0.0.1");
+    if (cfg.room.active()) {
+        tc.bound_addr = pj(loopback);
+        tc.public_addr = pj(loopback);
+    }
     if (!check(pjsua_transport_create(PJSIP_TRANSPORT_UDP, &tc, nullptr), "SIP 端口不可用，请更换端口"))
         return false;
     if (!check(pjsua_start(), "启动媒体服务"))
@@ -242,8 +311,18 @@ bool Engine::start() {
     ac.rtp_cfg.port_range = 16;
     if (!bindIp.isEmpty())
         ac.rtp_cfg.bound_addr = pj(bindIp);
-    if (cfg.lab)
+    if (cfg.lab && !cfg.room.active())
         ac.rtp_cfg.public_addr = pj(bindIp);
+    // Each peer's in-dialog requests go through its own loopback bridge.
+    QByteArray contact;
+    if (cfg.room.active()) {
+        ac.sip_stun_use = PJSUA_STUN_USE_DISABLED;
+        ac.allow_contact_rewrite = PJ_FALSE;
+        ac.allow_via_rewrite = PJ_FALSE;
+        contact = ("<sip:" + cfg.user + "@127.0.0.1:" + QString::number(cfg.room.bridge(true)) + ">")
+                      .toLatin1();
+        ac.force_contact = pj(contact);
+    }
     ac.vid_in_auto_show = PJ_FALSE;
     ac.vid_out_auto_transmit = PJ_TRUE;
     if (camera >= 0)
@@ -260,20 +339,24 @@ bool Engine::start() {
     }
     if (!check(pjsua_acc_add(&ac, PJ_TRUE, &account), "创建 SIP 账户"))
         return false;
-    registration = cfg.server.isEmpty() ? "局域网直连" : "正在注册";
+    registration = cfg.room.active() ? "跨网房间" : cfg.server.isEmpty() ? "局域网直连" : "正在注册";
     ready = true;
     pump.start(8);
     note(QString("PJSIP %1   %2   UDP %3   RTP %4   ICE %5")
              .arg(pj_get_version())
-             .arg(cfg.ip)
+             .arg(cfg.room.active() ? "WSS / 本机桥接" : cfg.ip)
              .arg(cfg.port)
              .arg(cfg.rtp)
              .arg(cfg.ice ? "ON" : "OFF"));
     note(!cfg.h264 ? "视频已禁用" : camera < 0 ? "未找到可用摄像头，仍可语音通话" : "视频源  " + device);
-    emit changed("准备就绪");
+    emit changed(cfg.room.active() ? "正在配对" : "准备就绪");
     return true;
 }
 void Engine::stop() {
+    if (link) {
+        delete link;
+        link = nullptr;
+    }
     if (!started)
         return;
     ready = false;
@@ -305,6 +388,8 @@ void Engine::registrationChanged(int id) {
         Qt::QueuedConnection);
 }
 void Engine::dial(QString dest, bool want) {
+    if (cfg.room.active() && !paired)
+        return;
     if (!ready || call >= 0)
         return;
     auto target = uri(dest);
@@ -324,7 +409,7 @@ void Engine::dial(QString dest, bool want) {
     QByteArray a = target.toUtf8();
     pj_str_t addr = pj(a);
     inbound = false;
-    peer = target.mid(4);
+    peer = cfg.room.active() ? cfg.room.peer() : target.mid(4);
     video = want;
     duration.invalidate();
     if (!check(pjsua_call_make_call(account, &addr, &opt, nullptr, nullptr, &call), "呼叫失败")) {
@@ -347,7 +432,7 @@ void Engine::incoming(int, int id, pjsip_rx_data *) {
             auto &e = *app;
             if (!e.ready || !pjsua_call_is_active(id))
                 return;
-            if (e.call >= 0) {
+            if (e.call >= 0 || (e.cfg.room.active() && !e.paired)) {
                 pjsua_call_answer(id, 486, nullptr, nullptr);
                 return;
             }
@@ -356,6 +441,8 @@ void Engine::incoming(int, int id, pjsip_rx_data *) {
             e.inbound = true;
             e.video = hasVideo;
             e.peer = caller.section("sip:", -1).section('>', 0, 0).section(';', 0, 0);
+            if (e.cfg.room.active())
+                e.peer = e.cfg.room.peer();
             pjsua_call_answer(id, 180, nullptr, nullptr);
             emit e.changed(hasVideo ? "视频来电" : "语音来电");
             emit e.ringing();
@@ -394,7 +481,9 @@ void Engine::state(int id, int code, int status, QString reason) {
         picture = {};
         video = false;
         duration.invalidate();
-        emit changed(status >= 300 ? QString("呼叫结束 · %1 %2").arg(status).arg(reason) : "通话结束");
+        emit changed(cfg.room.active() && !paired ? roomStatus
+                     : status >= 300 ? QString("呼叫结束 · %1 %2").arg(status).arg(reason)
+                                     : "通话结束");
     } else if (code == PJSIP_INV_STATE_CONFIRMED) {
         online = true;
         if (!duration.isValid())

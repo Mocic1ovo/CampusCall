@@ -3,9 +3,9 @@
 #include <QApplication>
 #include <QWidget>
 
-// Both test peers bind exclusively to 127.0.0.1 and use synthetic sources.
+// All tests use synthetic sources. Only the explicit cloud test uses a live network.
 inline void testPlan(Engine &e, QWidget *window, QString mode, QString out) {
-    bool callee = e.cfg.port == 15062;
+    bool callee = e.cfg.room.active() ? !e.cfg.room.owner : e.cfg.port == 15062;
     bool video = mode != "voice";
     QObject::connect(&e, &Engine::ringing, &e, [&e, mode, video, window, out] {
         if (window)
